@@ -1204,6 +1204,7 @@ class EndToEnd(unittest.TestCase):
             self.assertIn("ask the user", text)  # consent rules kept
             self.assertIn("not connected", text)  # recovery kept
             self.assertEqual("eval" in text, scripts, scripts)
+            self.assertEqual("personal build" in text, not scripts, scripts)  # where a public profile's agent sends the user for scripts
 
     # A cancelled request still ran: notifications/cancelled was ignored.
     def test_a_cancelled_call_that_has_not_reached_firefox_never_does(self):
@@ -1371,6 +1372,7 @@ class Builds(unittest.TestCase):
         text, err = self.call(s, "eval", tabId=tab, code="1", purpose="Reads the page.")
         self.assertTrue(err)
         self.assertIn("build without scripts", text)
+        self.assertIn("personal build", text)
         text, err = self.call(s, "await_approval", question="r1")
         self.assertTrue(err)
         self.assertIn("question is not an argument", text)

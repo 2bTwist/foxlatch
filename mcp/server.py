@@ -87,6 +87,11 @@ What to use, after `open`:
 # Only in a build with scripts.
 INSTRUCTIONS_MAP_SCRIPTS = """
 - Anything the tools above cannot do: `define` and `call`, or `eval`; each asks the user."""
+# Only in a build without them: where the user gets scripts.
+INSTRUCTIONS_MAP_PUBLIC = """
+- Anything the tools above cannot do: this profile's add-on has no scripts. If the user
+  needs one, tell them the personal build adds scripts they approve (README, "Personal
+  build": https://github.com/2bTwist/foxlatch#personal-build)."""
 INSTRUCTIONS_TAIL = """
 
 Every action reports where its tab ended up and any tab it opened. `wait_for` survives
@@ -101,7 +106,7 @@ it says.
 
 def instructions(scripts: bool) -> str:
     return (INSTRUCTIONS_HEAD + (INSTRUCTIONS_SCRIPTS if scripts else "") + INSTRUCTIONS_MAP
-            + (INSTRUCTIONS_MAP_SCRIPTS if scripts else "") + INSTRUCTIONS_TAIL)
+            + (INSTRUCTIONS_MAP_SCRIPTS if scripts else INSTRUCTIONS_MAP_PUBLIC) + INSTRUCTIONS_TAIL)
 
 
 def log(*args):
@@ -845,7 +850,8 @@ def handle(session: Session, msg: dict) -> dict | None:
                                   "(tools/list), then call it as its inputSchema says.", True)
         elif name in SCRIPT_TOOLS and name not in schemas:
             result = text_content(f"there is no {name} here: the Foxlatch add-on in this profile is a build without scripts "
-                                  "(eval, define and call). Use snapshot, click, type and text instead.", True)
+                                  "(eval, define and call). Use snapshot, click, type and text instead; if the user needs a script, "
+                                  "tell them the personal build adds them (https://github.com/2bTwist/foxlatch#personal-build).", True)
         elif problem:
             result = text_content(f"invalid arguments for {name}: {problem}. Call it again as its inputSchema says.", True)
         else:

@@ -57,7 +57,9 @@ to consent to website content and browsing activity being sent: they go to
 the native host on this computer, which passes what a session reads to your
 agent. A profile without the add-on is invisible to agents.
 
-**Personal build.** `./install.sh --personal` packages a build that adds
+### Personal build
+
+`./install.sh --personal` packages a build that adds
 `eval`, `define` and `call` (scripts you read and allow in Firefox). Mozilla's
 add-on policy forbids running code an add-on did not ship, listed or not, so
 this build is not for addons.mozilla.org: run it unsigned in Firefox Developer
