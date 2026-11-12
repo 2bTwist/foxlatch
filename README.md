@@ -1,11 +1,22 @@
+<p align="center"><img src=".github/banner.png" alt="Foxlatch: let your agent drive your own Firefox, with your say-so" width="100%"></p>
+
 # Foxlatch
 
 Let your coding agent drive your own Firefox, with your say-so.
 
 Any MCP agent session (Claude Code, Codex, others) can drive a Firefox profile
-you choose, in your everyday Firefox, without WebDriver or Marionette, so
-sites see a normal browser. Nothing happens until you allow the session in
-that profile.
+you choose, in your everyday Firefox with your sign-ins, without WebDriver or
+Marionette, so sites see a normal browser. Nothing happens until you allow the
+session in that profile.
+
+**Quick start** (macOS or Linux, Firefox 140 or later, Python 3.11 or later)
+
+1. Add [Foxlatch from addons.mozilla.org](https://addons.mozilla.org/firefox/addon/foxlatch/) to each Firefox profile you want drivable.
+2. Install the native app, which also registers Foxlatch with Claude Code and Codex:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/2bTwist/foxlatch/main/get.sh | sh
+   ```
+3. Ask your agent to use Firefox. It shows you a six-digit code; click Allow in Firefox if the codes match.
 
 ```
 agent session ─stdio MCP─ mcp/server.py ─┐
@@ -40,7 +51,7 @@ creates the config and state directories (0700), and packages the add-on into
 | native host | `~/Library/Application Support/Mozilla/NativeMessagingHosts/foxlatch.json` | `~/.mozilla/native-messaging-hosts/foxlatch.json` |
 
 Then install the add-on in each profile you want drivable. Firefox installs
-only signed add-ons: use Foxlatch from addons.mozilla.org once it is listed,
+only signed add-ons: use [Foxlatch from addons.mozilla.org](https://addons.mozilla.org/firefox/addon/foxlatch/),
 or sign `dist/foxlatch-<version>.zip` yourself. At install, Firefox asks you
 to consent to website content and browsing activity being sent: they go to
 the native host on this computer, which passes what a session reads to your
