@@ -1,5 +1,7 @@
 <p align="center"><img src=".github/banner.png" alt="Foxlatch: let your agent drive your own Firefox, with your say-so" width="100%"></p>
 
+<p align="center"><a href="https://addons.mozilla.org/firefox/addon/foxlatch/"><img src="https://blog.mozilla.org/addons/files/2020/04/get-the-addon-fx-apr-2020.svg" alt="Get the add-on for Firefox" height="58"></a></p>
+
 # Foxlatch
 
 Let your coding agent drive your own Firefox, with your say-so.
