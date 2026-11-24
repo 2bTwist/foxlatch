@@ -486,7 +486,8 @@ const CLOSE_WAIT_MS = 1000; // under the server's 1.5 s shutdown bound
  * synchronous turn with the check that the lease holds and the tab is still
  * the session's, so none is asked once the lease has ended: the end of a
  * lease (Stop, the session's socket closing, the host gone) runs on a later
- * turn. Only owned tabs close, never one the user opened; an owned tab in a
+ * turn. Only tabs it opened itself close (core.closable), never one the user
+ * opened nor a child tab, which may be one; an owned tab in a
  * window that holds the user's tabs, other than the session's own window,
  * was moved there by the user and stays. The window is never closed here:
  * Firefox closes it with its last tab, so any other tab keeps it. Waits at
@@ -594,7 +595,7 @@ function adopt(tab) {
   if (tab.openerTabId === undefined || core.ownerOf(tab.id)) return core.ownerOf(tab.id);
   const owner = core.view().leases.find((l) => core.tabsOf(l.sessionId).includes(tab.openerTabId));
   if (!owner) return null;
-  core.ownTab(tab.id, owner.sessionId);
+  core.ownChild(tab.id, owner.sessionId);
   if (tab.url) core.tabAt(tab.id, tab.url);
   openedBy.set(tab.id, { opener: tab.openerTabId, at: Date.now() });
   return owner.sessionId;

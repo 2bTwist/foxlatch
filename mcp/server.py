@@ -58,8 +58,8 @@ Before any browsing:
 Several sessions may drive one profile at once, each with its own confirmation, window and
 tabs; another session connecting never ends yours. Control ends when this session ends or
 when the user stops it from the add-on's toolbar button. When you call `release`, or this
-session ends, Foxlatch first closes the tabs you opened (your window goes once it is empty;
-tabs the user opened stay). To leave a page open for the user, `release` with keepTabs. A tool that answers "not connected"
+session ends, Foxlatch first closes the tabs you opened with `open` (your window goes once it
+is empty); tabs a page opened, and the user's, stay. To leave yours open, `release` with keepTabs. A tool that answers "not connected"
 means control has ended: tell the user, do not reconnect on your own. Protected sites, and
 others the user chose, take one session at a time: if another session is using one, the
 call is refused with its label. Wait for it to finish or ask the user; do not work around it.
@@ -601,8 +601,8 @@ TOOLS = [
                            "call already collected says it is running or ran; do not ask again then.",
          {"question": {"type": "string", "description": "Question id from eval or define, e.g. r12"},
           "timeout_seconds": {"type": "number", "default": 90, "maximum": 110}}),
-    tool("release", "Stop driving the profile. First closes the tabs you opened (your window goes once it is empty); "
-                    "tabs the user opened stay. keepTabs: true leaves yours open for the user.",
+    tool("release", "Stop driving the profile. First closes the tabs you opened with open (your window goes once it is "
+                    "empty); tabs a page opened, and the user's, stay. keepTabs: true leaves yours open for the user.",
          {"keepTabs": {"type": "boolean", "default": False, "description": "Leave your tabs open for the user"}}),
     tool("tabs", "List this session's tabs."),
     tool("open", "Open a URL in a new tab in this session's window and wait for it to load. "

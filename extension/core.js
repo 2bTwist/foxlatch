@@ -217,6 +217,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
   const sessions = new Map(); // sessionId -> { label, project, connected, windowId, lost, denials }
   const claims = new Map(); // sessionId -> { code, label, created, status, decided }
   const tabOwner = new Map(); // tabId -> sessionId
+  const childTabs = new Set(); // owned tabs a page opened (or the user, from a link): never closed for the session
   const tabUrl = new Map(); // tabId -> the URL an owned tab last reported
   const tabFrames = new Map(); // tabId -> Map(frameId -> the URL that frame of an owned tab last committed)
   const locks = new Map(); // lock group key -> { sessionId, since }
@@ -479,7 +480,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
     drop(sessionId);
     // Its tabs are the user's from here, for good: a session allowed again
     // starts with none, whatever they browsed to since.
-    for (const [tabId, owner] of tabOwner) if (owner === sessionId) { tabOwner.delete(tabId); tabUrl.delete(tabId); tabFrames.delete(tabId); }
+    for (const [tabId, owner] of tabOwner) if (owner === sessionId) { tabOwner.delete(tabId); tabUrl.delete(tabId); tabFrames.delete(tabId); childTabs.delete(tabId); }
     if (!leases.has(sessionId)) return false;
     leases.delete(sessionId);
     session(sessionId).lost = { reason, at: now() };
@@ -739,12 +740,20 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
     authorize(sessionId);
     tabOwner.set(tabId, sessionId);
   }
-  function tabRemoved(tabId) { tabOwner.delete(tabId); tabUrl.delete(tabId); tabFrames.delete(tabId); }
+  /* A tab opened from one of the session's tabs: the session's to drive,
+   * but Firefox reports a page's window.open and a user's middle-click alike,
+   * so it may be the user's to keep (Edmond, 2026-11-24). */
+  function ownChild(tabId, sessionId) {
+    ownTab(tabId, sessionId);
+    childTabs.add(tabId);
+  }
+  function tabRemoved(tabId) { tabOwner.delete(tabId); tabUrl.delete(tabId); tabFrames.delete(tabId); childTabs.delete(tabId); }
   function ownerOf(tabId) { return tabOwner.get(tabId) ?? null; }
   function tabsOf(sessionId) { return [...tabOwner].filter(([, s]) => s === sessionId).map(([t]) => t); }
-  /* The tabs a session may close as it lets go: the ones it owns, only while
-   * it holds its lease. Once the lease has ended they are the user's. */
-  function closable(sessionId) { return leases.has(sessionId) ? tabsOf(sessionId) : []; }
+  /* The tabs a session may close as it lets go: the ones it opened itself
+   * (open), only while it holds its lease, never a child tab. Once the lease
+   * has ended they are all the user's. */
+  function closable(sessionId) { return leases.has(sessionId) ? tabsOf(sessionId).filter((t) => !childTabs.has(t)) : []; }
   /* Where an owned tab is now; only owned tabs can keep a site lock alive. */
   function tabAt(tabId, url) { if (tabOwner.has(tabId)) tabUrl.set(tabId, String(url)); }
   /* Where a frame of an owned tab is now, and that a new page took the
@@ -832,7 +841,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
     opened, labelOf, claim, decide, claimStatus, release, revoke, revokeAll, closed, authorize,
     ask, answer, settle, finished, requestOf, approvedFunction, rememberedFunction, forget, forgetFailed, forgetsLost, hostApprovals,
     note, dismiss,
-    ownTab, ownerOf, tabRemoved, tabsOf, closable, tabAt, frameAt, framesGone, checkTab, setWindow, windowOf, windowRemoved, agentWindows, trustedSender, view,
+    ownTab, ownChild, ownerOf, tabRemoved, tabsOf, closable, tabAt, frameAt, framesGone, checkTab, setWindow, windowOf, windowRemoved, agentWindows, trustedSender, view,
     get profile() { return profile; },
   };
 }
