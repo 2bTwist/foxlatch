@@ -501,8 +501,13 @@ async function closeOwnTabs(sessionId) {
   const where = new Map(all.map((t) => [t.id, t.windowId]));
   const closing = [...own].filter((id) => where.has(id) && !usersWindows.has(where.get(id)));
   const done = Promise.all(closing.map((id) => browser.tabs.remove(id).then(() => true, () => false)));
-  const finished = await Promise.race([done.then(() => true), pause(CLOSE_WAIT_MS).then(() => false)]);
-  return { closed: closing.length, kept: [...own].filter((id) => usersWindows.has(where.get(id))).length, finished };
+  const results = await Promise.race([done, pause(CLOSE_WAIT_MS).then(() => null)]);
+  return {
+    asked: closing.length,
+    closed: results ? results.filter(Boolean).length : 0, // only those Firefox says it closed
+    kept: [...own].filter((id) => usersWindows.has(where.get(id))).length,
+    finished: results !== null,
+  };
 }
 
 function markWindow(windowId, preface) {
@@ -1062,11 +1067,12 @@ const TOOLS = {
     wake(`claim:${sessionId}`);
     settleRequests();
     refreshBadge();
-    if (!released) return 'this session was not driving the profile';
-    if (!closing) return 'released';
     const n = (k) => `${k} tab${k === 1 ? '' : 's'}`;
-    return `released; ${closing.finished ? 'closed' : 'asked Firefox to close (not all had closed when control ended)'} ${n(closing.closed)}`
+    const closed = !closing ? '' : (closing.finished ? `closed ${n(closing.closed)}` : `asked Firefox to close ${n(closing.asked)} (not all had closed when control ended)`)
       + (closing.kept ? `; left ${n(closing.kept)} the user moved into their own windows` : '');
+    // Control can end while Firefox closes them (Stop, or the session's connection closing): say what was done first.
+    if (!released) return closing ? `control ended meanwhile (stopped in Firefox, or this session ended); before that, ${closed}` : 'this session was not driving the profile';
+    return closing ? `released; ${closed}` : 'released';
   },
 
   /* Everything below requires this session's lease. */

@@ -488,13 +488,20 @@ class Session:
         ends. Waits bound_s at most, whatever Firefox does, then lets go of
         the socket, which ends the lease if the release did not. Only a live
         connection is used: without one the host has ended the lease already."""
-        with self.lock:
-            self.closing = True
+        deadline = time.monotonic() + bound_s
+        self.closing = True  # set before the lock: a connect finishing now drops its connection
+        # A connect holds the lock while a host says hello (up to 15 s): no
+        # lease is held through a connection not yet made, so do not wait it out.
+        if not self.lock.acquire(timeout=bound_s):
+            return
+        try:
             conn, self.conn = self.conn, None
+        finally:
+            self.lock.release()
         if conn is None:
             return
         try:
-            conn.call("release", {"closeTabs": True}, bound_s, slack_s=0)
+            conn.call("release", {"closeTabs": True}, max(0.1, deadline - time.monotonic()), slack_s=0)
         except (HostError, Cancelled) as e:
             log("closing this session's tabs:", e)
         finally:
@@ -515,14 +522,18 @@ class Session:
                     raise HostError(f"Firefox profile {self.target['profile']['name']} is not open, or its add-on is not running.")
                 self.target = info
                 try:
-                    self.conn = Connection(info, self.id, self.project)
+                    conn = Connection(info, self.id, self.project)
                 except HostError as e:
                     # The host frees an id when it sees the last socket close,
                     # which can trail this side's close by a moment: once more.
                     if "already connected" not in str(e):
                         raise
                     time.sleep(0.3)
-                    self.conn = Connection(info, self.id, self.project)
+                    conn = Connection(info, self.id, self.project)
+                if self.closing:  # shutdown() gave up waiting for this connect
+                    conn.close()
+                    raise HostError("this Foxlatch server is shutting down")
+                self.conn = conn
             return self.conn
 
     def _call(self, method: str, params: dict, timeout_s: float = 60) -> dict:
