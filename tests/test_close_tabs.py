@@ -52,7 +52,8 @@ class CloseOwnTabs(unittest.TestCase):
     def leases(self):
         return self.work.cmd(cmd="view")["leases"]
 
-    def test_release_closes_its_tabs_and_their_child_tabs_and_the_window_goes_with_them(self):
+    def test_release_closes_the_tabs_it_opened_and_a_child_tab_keeps_its_window(self):
+        # Edmond, 2026-11-24: a child tab may be the user's (middle-click), so it stays.
         self.work.cmd(cmd="closeWindowWithLastTab")
         s = self.session()
         self.pair(s, "Profile 4", self.work)
@@ -63,11 +64,12 @@ class CloseOwnTabs(unittest.TestCase):
         window = self.window_of(one)
         text, err = self.call(s, "release")
         self.assertFalse(err, text)
-        self.assertIn("closed 3", text)
+        self.assertIn("closed 2", text)
         left = self.tabs()
-        for tab in (one, two, child):
+        for tab in (one, two):
             self.assertNotIn(tab, left)
-        self.assertNotIn(window, self.work.cmd(cmd="allWindows"))
+        self.assertIn(child, left)
+        self.assertIn(window, self.work.cmd(cmd="allWindows"))
         self.assertIn(USERS_TAB, [t["url"] for t in left.values()])  # the user's own tab is untouched
         self.assertEqual(self.leases(), [])
         self.assertIn("not connected", self.call(s, "tabs")[0])
