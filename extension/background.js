@@ -490,15 +490,30 @@ const CLOSE_WAIT_MS = 1000; // under the server's 1.5 s shutdown bound
  * window that holds the user's tabs, other than the session's own window,
  * was moved there by the user and stays. The window is never closed here:
  * Firefox closes it with its last tab, so any other tab keeps it. Waits at
- * most CLOSE_WAIT_MS for Firefox (a tab may show an unload prompt). */
+ * most CLOSE_WAIT_MS for Firefox (a tab may show an unload prompt). A tab
+ * moved, or a tab of the user's made, while Firefox answers which window
+ * each tab is in counts as Firefox reports it then, not as the answer says. */
 async function closeOwnTabs(sessionId) {
   if (!core.closable(sessionId).length) return null;
-  const all = await browser.tabs.query({}).catch(() => null);
+  const movedTo = new Map(); // tabId -> the window it moved into during the query
+  const madeIn = new Set(); // windows that got a tab not this session's during it
+  const onAttached = (tabId, { newWindowId }) => movedTo.set(tabId, newWindowId);
+  const onCreated = (tab) => { if (core.ownerOf(tab.id) !== sessionId) madeIn.add(tab.windowId); };
+  browser.tabs.onAttached.addListener(onAttached);
+  browser.tabs.onCreated.addListener(onCreated);
+  let all;
+  try {
+    all = await browser.tabs.query({}).catch(() => null);
+  } finally {
+    browser.tabs.onAttached.removeListener(onAttached);
+    browser.tabs.onCreated.removeListener(onCreated);
+  }
   if (!all) return null; // where its tabs are is unknown: close nothing
   const own = new Set(core.closable(sessionId)); // empty if the lease ended meanwhile
   const sessionWindow = core.windowOf(sessionId);
-  const usersWindows = new Set(all.filter((t) => !own.has(t.id) && t.windowId !== sessionWindow).map((t) => t.windowId));
-  const where = new Map(all.map((t) => [t.id, t.windowId]));
+  const where = new Map([...all.map((t) => [t.id, t.windowId]), ...movedTo]);
+  const usersWindows = new Set([...[...where].filter(([id]) => !own.has(id)).map(([, w]) => w), ...madeIn]);
+  usersWindows.delete(sessionWindow);
   const closing = [...own].filter((id) => where.has(id) && !usersWindows.has(where.get(id)));
   const done = Promise.all(closing.map((id) => browser.tabs.remove(id).then(() => true, () => false)));
   const results = await Promise.race([done, pause(CLOSE_WAIT_MS).then(() => null)]);

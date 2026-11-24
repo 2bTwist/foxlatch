@@ -41,6 +41,9 @@
 //   {"cmd": "closeWindowWithLastTab"}           from now on a window closes with its last tab, as
 //                                               Firefox does by default (off unless asked, so no
 //                                               older test sees a window go)
+//   {"cmd": "userDragsTab", "tabId", "windowId"}  as userMovesTab, with the tabs.onAttached Firefox fires
+//   {"cmd": "queryDelay", "ms"}                 from now on tabs.query answers ms later, with the tabs as
+//                                               they were when asked (Firefox's round trip, widened)
 // Events on stdout: {"event": "ready"}, {"event": "confirm", "sessionId", "code"},
 //   {"event": "ask", "id", "kind", "subject", "inUsersWindow", "inSessionWindow"}, {"reply": ...}
 
@@ -323,6 +326,10 @@ const browser = {
   browserAction: { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} },
   notifications: { async create() {}, async clear() {}, onClicked: { addListener() {} } },
 };
+// A tab moved to another window (userDragsTab).
+const attached = events();
+browser.tabs.onAttached = attached;
+const answerQuery = browser.tabs.query;
 
 /* The add-on's own files, as Firefox serves them from its package. */
 async function fetchOwn(url) {
@@ -424,6 +431,21 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       case 'userMovesTab': tabs.get(c.tabId).windowId = c.windowId; reply = 'moved'; break;
       case 'removeHangs': hangingRemoves.add(c.tabId); reply = 'armed'; break;
       case 'closeWindowWithLastTab': closeWindowWithLastTab = true; reply = 'on'; break;
+      case 'userDragsTab':
+        tabs.get(c.tabId).windowId = c.windowId;
+        attached.fire(c.tabId, { newWindowId: c.windowId, newPosition: 0 });
+        reply = 'dragged';
+        break;
+      case 'queryDelay': {
+        const ms = c.ms;
+        browser.tabs.query = async (q) => {
+          const found = await answerQuery(q); // read now, answered later
+          await new Promise((r) => setTimeout(r, ms));
+          return found;
+        };
+        reply = ms;
+        break;
+      }
       default: reply = `unknown ${c.cmd}`;
     }
   } catch (e) {
