@@ -742,6 +742,9 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
   function tabRemoved(tabId) { tabOwner.delete(tabId); tabUrl.delete(tabId); tabFrames.delete(tabId); }
   function ownerOf(tabId) { return tabOwner.get(tabId) ?? null; }
   function tabsOf(sessionId) { return [...tabOwner].filter(([, s]) => s === sessionId).map(([t]) => t); }
+  /* The tabs a session may close as it lets go: the ones it owns, only while
+   * it holds its lease. Once the lease has ended they are the user's. */
+  function closable(sessionId) { return leases.has(sessionId) ? tabsOf(sessionId) : []; }
   /* Where an owned tab is now; only owned tabs can keep a site lock alive. */
   function tabAt(tabId, url) { if (tabOwner.has(tabId)) tabUrl.set(tabId, String(url)); }
   /* Where a frame of an owned tab is now, and that a new page took the
@@ -829,7 +832,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
     opened, labelOf, claim, decide, claimStatus, release, revoke, revokeAll, closed, authorize,
     ask, answer, settle, finished, requestOf, approvedFunction, rememberedFunction, forget, forgetFailed, forgetsLost, hostApprovals,
     note, dismiss,
-    ownTab, ownerOf, tabRemoved, tabsOf, tabAt, frameAt, framesGone, checkTab, setWindow, windowOf, windowRemoved, agentWindows, trustedSender, view,
+    ownTab, ownerOf, tabRemoved, tabsOf, closable, tabAt, frameAt, framesGone, checkTab, setWindow, windowOf, windowRemoved, agentWindows, trustedSender, view,
     get profile() { return profile; },
   };
 }

@@ -34,6 +34,13 @@
 //   {"cmd": "view"} | {"cmd": "scripts"} | {"cmd": "titles"}
 //   {"cmd": "asking"}                           ids of the questions whose tab (ask.html) is still open
 //   {"cmd": "restartHost"}                      the host process dies; the add-on reconnects
+//   {"cmd": "allTabs"} | {"cmd": "allWindows"}  every tab ({id, windowId, url}) or window id in the profile
+//   {"cmd": "userOpensTab", "windowId", "url"}  the user opens a tab of their own in that window
+//   {"cmd": "userMovesTab", "tabId", "windowId"}  the user drags a tab into another window
+//   {"cmd": "removeHangs", "tabId"}             closing that tab never finishes (an unload prompt)
+//   {"cmd": "closeWindowWithLastTab"}           from now on a window closes with its last tab, as
+//                                               Firefox does by default (off unless asked, so no
+//                                               older test sees a window go)
 // Events on stdout: {"event": "ready"}, {"event": "confirm", "sessionId", "code"},
 //   {"event": "ask", "id", "kind", "subject", "inUsersWindow", "inSessionWindow"}, {"reply": ...}
 
@@ -113,6 +120,9 @@ const T = {
   nav: { onCommitted: events(), onReferenceFragmentUpdated: events() },
   request: events(),
 };
+
+const hangingRemoves = new Set(); // tab ids whose close never finishes
+let closeWindowWithLastTab = false;
 
 /* Firefox asks webRequest before it sends a load; a cancelled one never
  * moves the tab. Resolves whether it was sent. */
@@ -233,9 +243,18 @@ const browser = {
       return { ...t };
     },
     async remove(id) {
+      if (hangingRemoves.has(id)) return new Promise(() => {});
+      const t = tabs.get(id);
       tabs.delete(id);
       pages.delete(id);
       T.tabs.onRemoved.fire(id);
+      if (closeWindowWithLastTab && t && windows.has(t.windowId) && ![...tabs.values()].some((x) => x.windowId === t.windowId)) {
+        windows.delete(t.windowId);
+        T.windows.onRemoved.fire(t.windowId);
+      }
+    },
+    async query({ windowId } = {}) {
+      return [...tabs.values()].filter((t) => windowId === undefined || t.windowId === windowId).map((t) => ({ ...t }));
     },
     async goBack() {}, async goForward() {},
     async reload(id) { addonNavigates(id, tabs.get(id).url); },
@@ -394,6 +413,17 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       case 'titles': reply = [...windows.values()].map((w) => w.titlePreface); break;
       case 'asking': reply = [...askTabOf].filter(([, tabId]) => tabs.has(tabId)).map(([id]) => id); break;
       case 'restartHost': hostProc.kill('SIGKILL'); reply = 'killed'; break;
+      case 'allTabs': reply = [...tabs.values()].map((t) => ({ id: t.id, windowId: t.windowId, url: t.url })); break;
+      case 'allWindows': reply = [...windows.keys()]; break;
+      case 'userOpensTab': {
+        const t = newTab(c.windowId, c.url);
+        T.tabs.onCreated.fire({ ...t });
+        reply = t.id;
+        break;
+      }
+      case 'userMovesTab': tabs.get(c.tabId).windowId = c.windowId; reply = 'moved'; break;
+      case 'removeHangs': hangingRemoves.add(c.tabId); reply = 'armed'; break;
+      case 'closeWindowWithLastTab': closeWindowWithLastTab = true; reply = 'on'; break;
       default: reply = `unknown ${c.cmd}`;
     }
   } catch (e) {

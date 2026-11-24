@@ -479,6 +479,32 @@ const labelOf = (sessionId) => core.view().leases.find((l) => l.sessionId === se
 
 /* ---------- tabs and windows ---------- */
 
+const CLOSE_WAIT_MS = 1000; // under the server's 1.5 s shutdown bound
+
+/* A session letting go closes its own tabs first (Edmond, 2026-11-24: they
+ * held memory long after their sessions ended). Each close is asked in one
+ * synchronous turn with the check that the lease holds and the tab is still
+ * the session's, so none is asked once the lease has ended: the end of a
+ * lease (Stop, the session's socket closing, the host gone) runs on a later
+ * turn. Only owned tabs close, never one the user opened; an owned tab in a
+ * window that holds the user's tabs, other than the session's own window,
+ * was moved there by the user and stays. The window is never closed here:
+ * Firefox closes it with its last tab, so any other tab keeps it. Waits at
+ * most CLOSE_WAIT_MS for Firefox (a tab may show an unload prompt). */
+async function closeOwnTabs(sessionId) {
+  if (!core.closable(sessionId).length) return null;
+  const all = await browser.tabs.query({}).catch(() => null);
+  if (!all) return null; // where its tabs are is unknown: close nothing
+  const own = new Set(core.closable(sessionId)); // empty if the lease ended meanwhile
+  const sessionWindow = core.windowOf(sessionId);
+  const usersWindows = new Set(all.filter((t) => !own.has(t.id) && t.windowId !== sessionWindow).map((t) => t.windowId));
+  const where = new Map(all.map((t) => [t.id, t.windowId]));
+  const closing = [...own].filter((id) => where.has(id) && !usersWindows.has(where.get(id)));
+  const done = Promise.all(closing.map((id) => browser.tabs.remove(id).then(() => true, () => false)));
+  const finished = await Promise.race([done.then(() => true), pause(CLOSE_WAIT_MS).then(() => false)]);
+  return { closed: closing.length, kept: [...own].filter((id) => usersWindows.has(where.get(id))).length, finished };
+}
+
 function markWindow(windowId, preface) {
   browser.windows.update(windowId, { titlePreface: preface }).catch(() => {});
 }
@@ -1024,15 +1050,23 @@ const TOOLS = {
     return { status, profile: core.profile.name };
   },
 
-  async release(sessionId) {
+  /* closeTabs: first close the session's own tabs, while its lease holds
+   * (closeOwnTabs); the lease ends after, either way. Off unless the server
+   * asks, so an older server's release keeps them. */
+  async release(sessionId, { closeTabs = false } = {}) {
     const windowId = core.windowOf(sessionId);
+    const closing = closeTabs === true ? await closeOwnTabs(sessionId) : null;
     const released = core.release(sessionId, 'released by the session');
     if (released && windowId !== null) markWindow(windowId, 'Foxlatch (released) — ');
     closeOwnerTab(`claim:${sessionId}`);
     wake(`claim:${sessionId}`);
     settleRequests();
     refreshBadge();
-    return released ? 'released' : 'this session was not driving the profile';
+    if (!released) return 'this session was not driving the profile';
+    if (!closing) return 'released';
+    const n = (k) => `${k} tab${k === 1 ? '' : 's'}`;
+    return `released; ${closing.finished ? 'closed' : 'asked Firefox to close (not all had closed when control ended)'} ${n(closing.closed)}`
+      + (closing.kept ? `; left ${n(closing.kept)} the user moved into their own windows` : '');
   },
 
   /* Everything below requires this session's lease. */

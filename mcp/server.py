@@ -22,6 +22,7 @@ import json
 import math
 import os
 import secrets
+import signal
 import socket
 import sys
 import threading
@@ -35,6 +36,9 @@ from foxlatch import paths  # noqa: E402
 PROTOCOL = 2
 RUN_DIR = paths.resolve().run
 SLACK_S = 10  # host timeout beyond the add-on's own
+# From end of input (or SIGTERM) to the socket closing: the MCP SDK's client
+# waits 2 s before SIGTERM, and 2 s more before SIGKILL.
+SHUTDOWN_S = 1.5
 SERVER_FILE = Path(__file__).resolve()
 EXTENSION_DIR = SERVER_FILE.parent.parent / "extension"
 
@@ -53,7 +57,9 @@ Before any browsing:
 
 Several sessions may drive one profile at once, each with its own confirmation, window and
 tabs; another session connecting never ends yours. Control ends when this session ends or
-when the user stops it from the add-on's toolbar button. A tool that answers "not connected"
+when the user stops it from the add-on's toolbar button. When you call `release`, or this
+session ends, Foxlatch first closes the tabs you opened (your window goes once it is empty;
+tabs the user opened stay). To leave a page open for the user, `release` with keepTabs. A tool that answers "not connected"
 means control has ended: tell the user, do not reconnect on your own. Protected sites, and
 others the user chose, take one session at a time: if another session is using one, the
 call is refused with its label. Wait for it to finish or ask the user; do not work around it.
@@ -242,7 +248,7 @@ class Connection:
         for slot in slots:
             slot["event"].set()
 
-    def call(self, method: str, params: dict, timeout_s: float = 60) -> dict:
+    def call(self, method: str, params: dict, timeout_s: float = 60, slack_s: float = SLACK_S) -> dict:
         cancelled = CURRENT_CALL.get()
         if cancelled is not None and cancelled.is_set():
             raise Cancelled(method)  # not sent: nothing happens in Firefox
@@ -258,8 +264,8 @@ class Connection:
                 self._send({"id": rid, "method": method, "params": params, "timeout": timeout_s}, cancelled)
             except OSError as e:
                 raise HostError(f"lost the connection to Firefox: {e}") from e
-            if not slot["event"].wait(timeout_s + SLACK_S):
-                raise CallTimeout(f"Firefox did not answer {method} within {timeout_s + SLACK_S:.0f}s "
+            if not slot["event"].wait(timeout_s + slack_s):
+                raise CallTimeout(f"Firefox did not answer {method} within {timeout_s + slack_s:.0f}s "
                                   "(the page may be showing a dialog, or Firefox is busy)")
             if slot["reply"] is None:
                 raise HostError(f"lost the connection to Firefox: {self.dead}")
@@ -301,6 +307,7 @@ class Session:
         self.listed: bool | None = None  # whether the last tools/list named eval, define and call
         self.told: bool | None = None  # the scripts state list_changed last announced
         self.listed_lock = threading.Lock()
+        self.closing = False  # shutdown() began: no connection opens after it
 
     # ---- which build ----
 
@@ -423,7 +430,7 @@ class Session:
             self.target = info
         if old:
             try:
-                old.call("release", {}, 10)
+                old.call("release", {"closeTabs": True}, 10)
             except HostError:
                 pass
             finally:
@@ -467,16 +474,38 @@ class Session:
         # Once the user allows a script, it runs before the answer comes back.
         return self.tool("await_question", {"id": question, "timeoutMs": int(wait * 1000)}, wait + TIMEOUTS["eval"])
 
-    def release(self) -> str:
+    def release(self, keep_tabs: bool = False) -> str:
+        """Ends this session's control; first, unless keep_tabs, the add-on
+        closes the tabs it owns while it still holds the lease."""
         if not self.conn:
             return "Not connected to any profile."
-        reply = self._call("release", {}, 10)
+        reply = self._call("release", {"closeTabs": not keep_tabs}, 10)
         return str(reply.get("result"))
+
+    def shutdown(self, bound_s: float = SHUTDOWN_S) -> None:
+        """The server is ending normally (end of input, SIGTERM): the add-on
+        closes this session's own tabs while its lease holds, then the lease
+        ends. Waits bound_s at most, whatever Firefox does, then lets go of
+        the socket, which ends the lease if the release did not. Only a live
+        connection is used: without one the host has ended the lease already."""
+        with self.lock:
+            self.closing = True
+            conn, self.conn = self.conn, None
+        if conn is None:
+            return
+        try:
+            conn.call("release", {"closeTabs": True}, bound_s, slack_s=0)
+        except (HostError, Cancelled) as e:
+            log("closing this session's tabs:", e)
+        finally:
+            conn.close()
 
     # ---- calls ----
 
     def _ensure(self) -> Connection:
         with self.lock:
+            if self.closing:
+                raise HostError("this Foxlatch server is shutting down")
             if not self.target:
                 raise HostError("no Firefox profile chosen. Call profiles, ask the user which one, then connect.")
             if self.conn is None:
@@ -561,7 +590,9 @@ TOOLS = [
                            "call already collected says it is running or ran; do not ask again then.",
          {"question": {"type": "string", "description": "Question id from eval or define, e.g. r12"},
           "timeout_seconds": {"type": "number", "default": 90, "maximum": 110}}),
-    tool("release", "Stop driving the profile. Your window stays open."),
+    tool("release", "Stop driving the profile. First closes the tabs you opened (your window goes once it is empty); "
+                    "tabs the user opened stay. keepTabs: true leaves yours open for the user.",
+         {"keepTabs": {"type": "boolean", "default": False, "description": "Leave your tabs open for the user"}}),
     tool("tabs", "List this session's tabs."),
     tool("open", "Open a URL in a new tab in this session's window and wait for it to load. "
                  "A protected site (account, sign-in and web mail pages, and sites the user added) first waits for "
@@ -798,7 +829,7 @@ def _run_tool(session: Session, name: str, args: dict) -> dict:
                 return render_question(name, session.await_question(str(args["question"]), args.get("timeout_seconds", 90)))
             return text_content(session.await_approval(args.get("timeout_seconds", 90)))
         if name == "release":
-            return text_content(session.release())
+            return text_content(session.release(args.get("keepTabs") is True))
         if name in ("eval", "define"):
             return render_question(name, session.tool(name, args, timeout_for(name, args)))
         return render(name, session.tool(name, args, timeout_for(name, args)))
@@ -928,6 +959,14 @@ def serve_stdio(session: Session, lines, write) -> None:
             serve(msg, None, None)
 
 
+class Shutdown(BaseException):
+    """SIGTERM or SIGINT: the client is ending this server."""
+
+
+def _shutdown_signal(signum, frame):
+    raise Shutdown(signum)
+
+
 def main() -> None:
     session = Session()
     out = threading.Lock()
@@ -938,7 +977,17 @@ def main() -> None:
             sys.stdout.write(line)
             sys.stdout.flush()
 
-    serve_stdio(session, sys.stdin, write)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, _shutdown_signal)
+    try:
+        serve_stdio(session, sys.stdin, write)
+    except Shutdown:
+        pass
+    finally:
+        # A second signal ends the process at once.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_DFL)
+        session.shutdown()
 
 
 if __name__ == "__main__":
