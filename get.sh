@@ -14,7 +14,7 @@ set -eu
 # Everything is in a function called on the last line, so a download cut off
 # midway runs nothing.
 main() {
-  url=${FOXLATCH_URL:-https://github.com/2bTwist/foxlatch/archive/refs/tags/v1.0.4.tar.gz}
+  url=${FOXLATCH_URL:-https://github.com/2bTwist/foxlatch/archive/refs/tags/v1.1.0.tar.gz}
   for tool in curl tar mktemp; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       echo "foxlatch: this installer needs $tool on PATH." >&2

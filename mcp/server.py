@@ -961,7 +961,7 @@ def _run_tool(session: Session, name: str, args: dict) -> dict:
 # stateless 2026-07-28 revision is not spoken: its clients probe with
 # server/discover, get "unknown method" here, and fall back to initialize.
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_INFO = {"name": "foxlatch", "title": "Foxlatch", "version": "1.0.4"}
+SERVER_INFO = {"name": "foxlatch", "title": "Foxlatch", "version": "1.1.0"}
 
 
 def negotiate(requested: object) -> str:

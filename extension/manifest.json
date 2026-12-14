@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Foxlatch",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "Let your coding agent drive your own Firefox, with your say-so. Each session needs your Allow; it talks only to an app on this computer.",
   "browser_specific_settings": {
     "gecko": {
