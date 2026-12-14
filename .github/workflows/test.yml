@@ -29,6 +29,6 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install shellcheck
       - name: Add-on tests
-        run: node --test tests/core.test.js tests/page.test.js tests/addon.test.js tests/upload.test.js
+        run: node --test tests/core.test.js tests/page.test.js tests/addon.test.js tests/upload.test.js tests/tab-groups.test.js
       - name: Host, server and installer tests
         run: python -m unittest discover -s tests

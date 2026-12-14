@@ -11,7 +11,7 @@
     }
   },
   "icons": { "48": "icon-small.svg", "96": "icon.svg" },
-  "permissions": ["nativeMessaging", "tabs", "webNavigation", "webRequest", "webRequestBlocking", "notifications", "<all_urls>"],
+  "permissions": ["nativeMessaging", "tabs", "webNavigation", "webRequest", "webRequestBlocking", "notifications", "tabGroups", "<all_urls>"],
   "background": { "scripts": ["core.js", "page.js", "background.js"], "persistent": true },
   "browser_action": {
     "default_icon": { "16": "icon-small.svg", "32": "icon-small.svg" },

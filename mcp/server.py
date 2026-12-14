@@ -58,16 +58,16 @@ Before any browsing:
    and ask them to click Allow there only if the codes match.
 3. Call `await_approval`. Proceed only when it returns granted.
 
-Several sessions may drive one profile at once, each with its own confirmation, window and
+Several sessions may drive one profile at once, each with its own confirmation, tab group and
 tabs; another session connecting never ends yours. Control ends when this session ends or
 when the user stops it from the add-on's toolbar button. When you call `release`, or this
-session ends, Foxlatch first closes the tabs you opened with `open` (your window goes once it
-is empty); tabs a page opened, and the user's, stay. To leave yours open, `release` with keepTabs. A tool that answers "not connected"
+session ends, Foxlatch first closes the tabs you opened with `open` that are still in your tab
+group; tabs a page opened, and the user's, stay. To leave yours open, `release` with keepTabs. A tool that answers "not connected"
 means control has ended: tell the user, do not reconnect on your own. Protected sites, and
 others the user chose, take one session at a time: if another session is using one, the
 call is refused with its label. Wait for it to finish or ask the user; do not work around it.
 
-You act only on tabs you opened, in your own window. Password fields are refused. The
+You act only on tabs you opened, in your own tab group (a window of its own on Firefox without tab groups). Password fields are refused. The
 account, sign-in and web mail pages of Google, Microsoft and Apple are protected, with any
 sites the user added: the first `open` or `navigate` there asks the user in Firefox (unless
 the site was remembered for this project before you connected) and waits up to 100 s. What
@@ -698,11 +698,11 @@ TOOLS = [
                            "call already collected says it is running or ran; do not ask again then.",
          {"question": {"type": "string", "description": "Question id from eval or define, e.g. r12"},
           "timeout_seconds": {"type": "number", "default": 90, "maximum": 110}}),
-    tool("release", "Stop driving the profile. First closes the tabs you opened with open (your window goes once it is "
-                    "empty); tabs a page opened, and the user's, stay. keepTabs: true leaves yours open for the user.",
+    tool("release", "Stop driving the profile. First closes the tabs you opened with open that are still in your tab "
+                    "group (or your window); tabs a page opened, and the user's, stay. keepTabs: true leaves yours open for the user.",
          {"keepTabs": {"type": "boolean", "default": False, "description": "Leave your tabs open for the user"}}),
     tool("tabs", "List this session's tabs."),
-    tool("open", "Open a URL in a new tab in this session's window and wait for it to load. "
+    tool("open", "Open a URL in a new tab in this session's tab group, in the user's window, and wait for it to load. "
                  "A protected site (account, sign-in and web mail pages, and sites the user added) first waits for "
                  "the user's approval in Firefox.",
          {"url": {"type": "string"}}, ["url"]),

@@ -202,6 +202,28 @@ function lockGroups(entries) {
   });
 }
 
+/* Which of a session's own tabs release closes, given where Firefox says
+ * every tab is (tabs: [{id, windowId, groupId}]), the tabs moved to another
+ * window (movedTo: id -> window) and windows that got a tab not the
+ * session's (madeIn) while it answered. In a tab group (groupId, in the
+ * user's window): only own tabs still in that group, never one that moved
+ * window meanwhile. Else (a window of its own): own tabs not in a window
+ * holding the user's tabs, the session's own window aside. Pure, so the
+ * rule is tested without Firefox. */
+function closingPlan({ own, tabs, movedTo = new Map(), madeIn = new Set(), sessionWindow = null, groupId = null }) {
+  const where = new Map([...tabs.map((t) => [t.id, t.windowId]), ...movedTo]);
+  const groupOfTab = new Map(tabs.map((t) => [t.id, t.groupId ?? -1]));
+  let closing;
+  if (groupId !== null) {
+    closing = [...own].filter((id) => where.has(id) && !movedTo.has(id) && groupOfTab.get(id) === groupId);
+  } else {
+    const usersWindows = new Set([...[...where].filter(([id]) => !own.has(id)).map(([, w]) => w), ...madeIn]);
+    usersWindows.delete(sessionWindow);
+    closing = [...own].filter((id) => where.has(id) && !usersWindows.has(where.get(id)));
+  }
+  return { closing, kept: [...own].filter((id) => where.has(id) && !closing.includes(id)).length };
+}
+
 function createCore({ now = () => Date.now(), makeCode } = {}) {
   let profile = { name: 'unidentified profile', dir: '' };
   let deny = [];
@@ -214,7 +236,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
   // sessionId -> { sessionId, label, project, since, standing: Set of the
   // remembered approvals' keys the pairing page listed when the user allowed it }
   const leases = new Map();
-  const sessions = new Map(); // sessionId -> { label, project, connected, windowId, lost, denials }
+  const sessions = new Map(); // sessionId -> { label, project, connected, windowId, groupId, lost, denials }
   const claims = new Map(); // sessionId -> { code, label, created, status, decided }
   const tabOwner = new Map(); // tabId -> sessionId
   const childTabs = new Set(); // owned tabs a page opened (or the user, from a link): never closed for the session
@@ -240,7 +262,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
   let nextNotice = 0;
 
   const session = (id) => {
-    if (!sessions.has(id)) sessions.set(id, { label: id.slice(0, 8), project: '', connected: false, windowId: null, lost: null, denials: 0 });
+    if (!sessions.has(id)) sessions.set(id, { label: id.slice(0, 8), project: '', connected: false, windowId: null, groupId: null, lost: null, denials: 0 });
     return sessions.get(id);
   };
   const standing = (project) => (project ? approvals.filter((e) => e.project === project) : []);
@@ -461,6 +483,7 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
     leases.set(sessionId, { sessionId, label: c.label, project: c.project, since: now(), standing: new Set(list.map(entryKey)) });
     session(sessionId).lost = null;
     session(sessionId).windowId = null; // the window it had is the user's now; it opens its own
+    session(sessionId).groupId = null; // and so is the tab group
     c.status = 'granted';
     return { ok: true, status: 'granted' };
   }
@@ -792,6 +815,17 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
   function windowRemoved(windowId) {
     for (const s of sessions.values()) if (s.windowId === windowId) s.windowId = null;
   }
+  /* The tab group a session's tabs open in, in the user's own window, when
+   * Firefox has tab groups; a group is only where tabs sit, never a grant:
+   * ownership stays per tab (ownTab, ownChild). */
+  function setGroup(sessionId, groupId) {
+    authorize(sessionId);
+    session(sessionId).groupId = groupId;
+  }
+  function tabGroupOf(sessionId) { return sessions.get(sessionId)?.groupId ?? null; }
+  function groupRemoved(groupId) {
+    for (const s of sessions.values()) if (s.groupId === groupId) s.groupId = null;
+  }
 
   /* The add-on's own pages are the only senders allowed to approve or revoke.
    * Content scripts, including the agent's page scripts, report the page's
@@ -841,13 +875,13 @@ function createCore({ now = () => Date.now(), makeCode } = {}) {
     opened, labelOf, claim, decide, claimStatus, release, revoke, revokeAll, closed, authorize,
     ask, answer, settle, finished, requestOf, approvedFunction, rememberedFunction, forget, forgetFailed, forgetsLost, hostApprovals,
     note, dismiss,
-    ownTab, ownChild, ownerOf, tabRemoved, tabsOf, closable, tabAt, frameAt, framesGone, checkTab, setWindow, windowOf, windowRemoved, agentWindows, trustedSender, view,
+    ownTab, ownChild, ownerOf, tabRemoved, tabsOf, closable, tabAt, frameAt, framesGone, checkTab, setWindow, windowOf, windowRemoved, agentWindows, setGroup, tabGroupOf, groupRemoved, trustedSender, view,
     get profile() { return profile; },
   };
 }
 
 if (typeof module !== 'undefined') {
   module.exports = {
-    createCore, scriptNotes, oneLine, sha256, projectPath, MAX_APPROVALS, MAX_PROJECT_CHARS, PROTECTED, LOCK_GROUPS, CLAIM_TTL_MS, REQUEST_TTL_MS, COLLECT_TTL_MS, ENDED_GRACE_MS, DENY_COOLDOWN_MS, LOCK_GRACE_MS,
+    createCore, closingPlan, scriptNotes, oneLine, sha256, projectPath, MAX_APPROVALS, MAX_PROJECT_CHARS, PROTECTED, LOCK_GROUPS, CLAIM_TTL_MS, REQUEST_TTL_MS, COLLECT_TTL_MS, ENDED_GRACE_MS, DENY_COOLDOWN_MS, LOCK_GRACE_MS,
   };
 }

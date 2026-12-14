@@ -14,7 +14,7 @@
  * only for the add-on's own pages: a tool call can never cause one.
  */
 
-/* global createCore, pageScript, SCRIPT_TOOLS */
+/* global createCore, closingPlan, pageScript, SCRIPT_TOOLS */
 
 const HOST = 'foxlatch';
 const EXT_BASE = browser.runtime.getURL('');
@@ -155,8 +155,10 @@ async function onHostMessage(msg, from) {
   if (msg.type === 'closed') {
     dropUploads(msg.sessionId);
     const label = core.labelOf(msg.sessionId);
+    const groupId = core.tabGroupOf(msg.sessionId);
     const windowId = core.closed(msg.sessionId);
     if (windowId !== null) markWindow(windowId, `Foxlatch (ended) · ${label} — `);
+    markGroup(groupId, `Foxlatch (ended) · ${label}`);
     closeOwnerTab(`claim:${msg.sessionId}`);
     wake(`claim:${msg.sessionId}`);
     settleRequests();
@@ -372,6 +374,7 @@ async function askUser(sessionId, kind, subject) {
 }
 
 browser.windows.onRemoved.addListener((windowId) => core.windowRemoved(windowId));
+browser.tabGroups?.onRemoved?.addListener((group) => core.groupRemoved(group.id));
 
 // Closing a question's tab without choosing is a refusal.
 browser.tabs.onRemoved.addListener((tabId) => {
@@ -442,6 +445,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       if (core.revoke(sessionId)) {
         const windowId = core.windowOf(sessionId);
         if (windowId !== null) markWindow(windowId, 'Foxlatch (stopped) — ');
+        markGroup(core.tabGroupOf(sessionId), `Foxlatch (stopped) · ${core.labelOf(sessionId)}`);
       }
       settleRequests();
       refreshBadge();
@@ -512,23 +516,62 @@ async function closeOwnTabs(sessionId) {
   }
   if (!all) return null; // where its tabs are is unknown: close nothing
   const own = new Set(core.closable(sessionId)); // empty if the lease ended meanwhile
-  const sessionWindow = core.windowOf(sessionId);
-  const where = new Map([...all.map((t) => [t.id, t.windowId]), ...movedTo]);
-  const usersWindows = new Set([...[...where].filter(([id]) => !own.has(id)).map(([, w]) => w), ...madeIn]);
-  usersWindows.delete(sessionWindow);
-  const closing = [...own].filter((id) => where.has(id) && !usersWindows.has(where.get(id)));
+  const { closing, kept } = closingPlan({
+    own, tabs: all, movedTo, madeIn, sessionWindow: core.windowOf(sessionId), groupId: core.tabGroupOf(sessionId),
+  });
   const done = Promise.all(closing.map((id) => browser.tabs.remove(id).then(() => true, () => false)));
   const results = await Promise.race([done, pause(CLOSE_WAIT_MS).then(() => null)]);
   return {
     asked: closing.length,
     closed: results ? results.filter(Boolean).length : 0, // only those Firefox says it closed
-    kept: [...own].filter((id) => usersWindows.has(where.get(id))).length,
+    kept,
     finished: results !== null,
   };
 }
 
 function markWindow(windowId, preface) {
   browser.windows.update(windowId, { titlePreface: preface }).catch(() => {});
+}
+
+/* Tab groups (Firefox 139+): a session's tabs open in a group of its own in
+ * the user's window, not a window of their own. Without the API, as before,
+ * a window. */
+const GROUPS = typeof browser.tabs?.group === 'function' && typeof browser.tabGroups?.update === 'function';
+
+function markGroup(groupId, title) {
+  if (groupId !== null && GROUPS) browser.tabGroups.update(groupId, { title }).catch(() => {});
+}
+
+/* A blank tab for the session, in its group: the one it has, else a new one
+ * in the window the user is in (never another session's window). null when
+ * there is no group to be had, so the caller opens a window instead. */
+async function tabInGroup(sessionId) {
+  if (!GROUPS) return null;
+  let groupId = core.tabGroupOf(sessionId);
+  let windowId = null;
+  if (groupId !== null) {
+    windowId = await browser.tabGroups.get(groupId).then((g) => g.windowId, () => null);
+    if (windowId === null) groupId = null; // the user closed or ungrouped it
+  }
+  if (windowId === null) {
+    const agentWindows = new Set(core.agentWindows());
+    const normal = (await browser.windows.getAll({ windowTypes: ['normal'] })).filter((w) => !agentWindows.has(w.id) && !w.incognito);
+    windowId = (normal.find((w) => w.focused) || normal.sort((a, b) => b.id - a.id)[0])?.id ?? null;
+    if (windowId === null) return null;
+  }
+  const tab = await browser.tabs.create({ windowId, url: 'about:blank', active: true }).catch(() => null);
+  if (!tab) return null;
+  try {
+    const id = await browser.tabs.group(groupId === null ? { tabIds: [tab.id], createProperties: { windowId } } : { groupId, tabIds: [tab.id] });
+    if (id !== groupId) {
+      core.setGroup(sessionId, id);
+      await browser.tabGroups.update(id, { title: `Foxlatch · ${labelOf(sessionId)}`, color: 'orange' }).catch(() => {});
+    }
+  } catch {
+    // Grouping failed (the group went meanwhile, or control ended): the tab is
+    // still blank and nobody's; the caller owns it or closes it.
+  }
+  return tab;
 }
 
 // When each tab last started a load and last committed a top-frame document,
@@ -1111,16 +1154,18 @@ const TOOLS = {
    * asks, so an older server's release keeps them. */
   async release(sessionId, { closeTabs = false } = {}) {
     const windowId = core.windowOf(sessionId);
+    const groupId = core.tabGroupOf(sessionId);
     const closing = closeTabs === true ? await closeOwnTabs(sessionId) : null;
     const released = core.release(sessionId, 'released by the session');
     if (released && windowId !== null) markWindow(windowId, 'Foxlatch (released) — ');
+    if (released) markGroup(groupId, `Foxlatch (released) · ${labelOf(sessionId)}`);
     closeOwnerTab(`claim:${sessionId}`);
     wake(`claim:${sessionId}`);
     settleRequests();
     refreshBadge();
     const n = (k) => `${k} tab${k === 1 ? '' : 's'}`;
     const closed = !closing ? '' : (closing.finished ? `closed ${n(closing.closed)}` : `asked Firefox to close ${n(closing.asked)} (not all had closed when control ended)`)
-      + (closing.kept ? `; left ${n(closing.kept)} the user moved into their own windows` : '');
+      + (closing.kept ? `; left ${n(closing.kept)} the user moved out of this session's window or group` : '');
     // Control can end while Firefox closes them (Stop, or the session's connection closing): say what was done first.
     if (!released) return closing ? `control ended meanwhile (stopped in Firefox, or this session ended); before that, ${closed}` : 'this session was not driving the profile';
     return closing ? `released; ${closed}` : 'released';
@@ -1139,14 +1184,15 @@ const TOOLS = {
     let tab = null;
     // Blank first, and the session's before it loads anything, so the load
     // guard sees every request of the page, its redirects included.
-    if (windowId !== null) tab = await browser.tabs.create({ windowId, url: 'about:blank', active: true }).catch(() => null);
+    if (windowId === null) tab = await tabInGroup(sessionId);
+    if (!tab && windowId !== null) tab = await browser.tabs.create({ windowId, url: 'about:blank', active: true }).catch(() => null);
     if (!tab) {
       const win = await browser.windows.create({ url: 'about:blank', focused: true });
       windowId = win.id;
       core.setWindow(sessionId, windowId);
       tab = win.tabs[0];
     }
-    markWindow(windowId, `Foxlatch · ${labelOf(sessionId)} — `);
+    if (windowId !== null) markWindow(windowId, `Foxlatch · ${labelOf(sessionId)} — `);
     core.ownTab(tab.id, sessionId); // throws if control ended while the tab was made: it is the user's
     const since = tick;
     await browser.tabs.update(tab.id, { url }); // where it lands reaches core through onUpdated

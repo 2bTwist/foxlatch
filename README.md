@@ -181,7 +181,7 @@ file in `extension/` goes into `extension/files.json` too; a test checks it
 against the package.
 
 ```bash
-node --test tests/core.test.js tests/page.test.js tests/addon.test.js tests/upload.test.js && python3 -m unittest discover -s tests
+node --test tests/core.test.js tests/page.test.js tests/addon.test.js tests/upload.test.js tests/tab-groups.test.js && python3 -m unittest discover -s tests
 ```
 
 MIT licensed; see [LICENSE](LICENSE).
