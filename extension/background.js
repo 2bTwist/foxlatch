@@ -153,6 +153,7 @@ async function onHostMessage(msg, from) {
     return;
   }
   if (msg.type === 'closed') {
+    dropUploads(msg.sessionId);
     const label = core.labelOf(msg.sessionId);
     const windowId = core.closed(msg.sessionId);
     if (windowId !== null) markWindow(windowId, `Foxlatch (ended) · ${label} — `);
@@ -1022,6 +1023,40 @@ async function act(sessionId, { tabId, ref, waitFor, ...rest }, action) {
   return report(out, await settle(sessionId, tabId, cond, since, out));
 }
 
+/* ---------- upload ----------
+ * The MCP server reads files from the user's upload folder (it alone decides
+ * which may be sent) and sends them base64 in parts, each under the native
+ * port's 1 MB, gathered here under the session and an id until upload
+ * attaches them. What is gathered is held in memory only, capped, dropped
+ * after UPLOAD_TTL_MS unused, and bound to the lease it was gathered under:
+ * once that lease ends (Stop, release, Forget, the host gone) it is never
+ * used, even by the same session allowed again, and is dropped. */
+const UPLOAD_MAX_FILES = 10;
+// 40 MB of files as base64, plus each file's own padding.
+const UPLOAD_MAX_CHARS = Math.ceil((40 * 1024 * 1024) / 3) * 4 + 4 * UPLOAD_MAX_FILES;
+const UPLOAD_MAX_PENDING = 2; // uploads one session may be gathering at once
+const UPLOAD_TTL_MS = 120000;
+const uploads = new Map(); // `${sessionId} ${upload}` -> { since, parts, chars, timer }
+
+function dropUpload(key) {
+  const u = uploads.get(key);
+  if (u) clearTimeout(u.timer);
+  uploads.delete(key);
+}
+
+/* Drops the session's uploads, or only those gathered under a lease other
+ * than its current one (since). */
+function dropUploads(sessionId, keepSince) {
+  for (const [key, u] of uploads) {
+    if (key.startsWith(`${sessionId} `) && (keepSince === undefined || u.since !== keepSince)) dropUpload(key);
+  }
+}
+
+function uploadKey(sessionId, upload) {
+  if (typeof upload !== 'string' || !/^[0-9a-f]{8,64}$/.test(upload)) throw new Error('bad upload id');
+  return `${sessionId} ${upload}`;
+}
+
 /* ---------- tools ---------- */
 
 const TOOLS = {
@@ -1262,6 +1297,58 @@ const TOOLS = {
     const frameId = parseFrame(frame);
     const url = await frameUsable(sessionId, tab, frameId);
     return inFrame(sessionId, tabId, frameId, 'text', { offset: count(offset, 0, Number.MAX_SAFE_INTEGER, 0), max: count(max, 1, 200000, 20000) }, url);
+  },
+
+  /* One part of an upload, gathered until upload takes it. */
+  async upload_part(sessionId, { upload, data }) {
+    core.authorize(sessionId);
+    const key = uploadKey(sessionId, upload);
+    if (typeof data !== 'string' || !/^[A-Za-z0-9+/=]*$/.test(data)) throw new Error('an upload part is base64 text');
+    const since = leaseSince(sessionId);
+    dropUploads(sessionId, since); // gathered under a lease that has ended
+    let u = uploads.get(key);
+    if (!u) {
+      let pending = 0;
+      for (const k of uploads.keys()) if (k.startsWith(`${sessionId} `)) pending += 1;
+      if (pending >= UPLOAD_MAX_PENDING) throw new Error(`at most ${UPLOAD_MAX_PENDING} uploads at once; wait for one to finish`);
+      u = { since, parts: [], chars: 0, timer: null };
+      uploads.set(key, u);
+    }
+    if (u.chars + data.length > UPLOAD_MAX_CHARS) {
+      dropUpload(key);
+      throw new Error('the upload is over 40 MB; nothing was attached');
+    }
+    clearTimeout(u.timer);
+    u.timer = setTimeout(() => dropUpload(key), UPLOAD_TTL_MS);
+    u.timer?.unref?.(); // see putQuestion
+    u.parts.push(data);
+    u.chars += data.length;
+    return 'held';
+  },
+
+  /* Attach what the parts gathered to the file input at ref, as files of
+   * the names, types and sizes given; the parts are used once. */
+  async upload(sessionId, { upload, files, ...rest }) {
+    core.authorize(sessionId);
+    const key = uploadKey(sessionId, upload);
+    const u = uploads.get(key);
+    dropUpload(key);
+    if (!u || u.since !== leaseSince(sessionId)) {
+      throw new Error('nothing was gathered for this upload under this connection (it lapsed, or control ended); upload again');
+    }
+    if (!Array.isArray(files) || !files.length || files.length > UPLOAD_MAX_FILES) throw new Error(`pass 1 to ${UPLOAD_MAX_FILES} files`);
+    const all = u.parts.join('');
+    let at = 0;
+    const out = files.map((f) => {
+      const chars = f?.chars;
+      if (!Number.isSafeInteger(chars) || chars < 0 || at + chars > all.length) throw new Error('the upload parts do not add up; upload again');
+      if (typeof f.name !== 'string' || !f.name || f.name.length > 255) throw new Error('bad file name');
+      const file = { name: f.name, type: typeof f.type === 'string' ? f.type.slice(0, 200) : '', data: all.slice(at, at + chars) };
+      at += chars;
+      return file;
+    });
+    if (at !== all.length) throw new Error('the upload parts do not add up; upload again');
+    return act(sessionId, { ...rest, files: out }, 'upload');
   },
 
   click: (s, p) => act(s, p, 'click'),

@@ -98,6 +98,7 @@ What an agent gets, mostly without screenshots or scripts:
 | Read a table, form or list | `read`: rows with labelled columns, fields with values and options, items; paged |
 | Read long text | `text`, paged by `offset` |
 | Act | `click`, `type`, `select`, `key`, `hover`, `scroll`, each with an optional `waitFor` |
+| Attach | `upload` files from `~/Downloads/foxlatch-uploads` (only there) to a file input |
 | Wait | `wait_for` text, a selector, a URL or a load, across navigations |
 | Look | `screenshot` of the tab or one element |
 
@@ -180,7 +181,7 @@ file in `extension/` goes into `extension/files.json` too; a test checks it
 against the package.
 
 ```bash
-node --test tests/core.test.js tests/page.test.js tests/addon.test.js && python3 -m unittest discover -s tests
+node --test tests/core.test.js tests/page.test.js tests/addon.test.js tests/upload.test.js && python3 -m unittest discover -s tests
 ```
 
 MIT licensed; see [LICENSE](LICENSE).

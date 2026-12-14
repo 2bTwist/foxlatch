@@ -59,10 +59,11 @@ const PAGE = {
       const cs = getComputedStyle(el);
       return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) !== 0;
     };
-    // What snapshot lists: what is shown, and every native <select>, which a
-    // custom dropdown often hides while driving it; choosing on the native
-    // one is what works there.
-    const listed = (el, r) => el.tagName === 'SELECT' || shown(el, r);
+    // What snapshot lists: what is shown, every native <select>, which a
+    // custom dropdown often hides while driving it (choosing on the native
+    // one is what works there), and every file input, which an "Add photos"
+    // button hides the same way (upload attaches files to it).
+    const listed = (el, r) => el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type === 'file') || shown(el, r);
     // Everything inside top, in document order across open shadow roots
     // (each root's elements after those of the tree holding it).
     const under = (top) => {
@@ -473,7 +474,7 @@ const PAGE = {
     return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height };
   },
 
-  async act({ ref, doc, lease, action, text, clear, key, option, dx, dy, force }) {
+  async act({ ref, doc, lease, action, text, clear, key, option, dx, dy, force, files }) {
     const { resolve, tagOf } = ctx();
     let el = null;
     let note = '';
@@ -483,7 +484,7 @@ const PAGE = {
       if (found.refound) note = ` (re-found ${ref} after the page re-rendered)`;
     };
     if (ref) find();
-    if (!el && ['click', 'hover', 'select'].includes(action)) throw new Error(`pass a ref to ${action}`);
+    if (!el && ['click', 'hover', 'select', 'upload'].includes(action)) throw new Error(`pass a ref to ${action}`);
     if (action === 'select' && !(el instanceof HTMLSelectElement)) throw new Error(`element ${ref} is not a <select>; click it and pick an option ref instead`);
 
     // What a person needs before acting on an element: it is there, has a
@@ -584,6 +585,26 @@ const PAGE = {
         }
         target.dispatchEvent(new Event('change', { bubbles: true }));
         return 'typed';
+      }
+      case 'upload': {
+        // A file input is usually hidden behind the button that opens the
+        // picker, so it need not be visible; it must be enabled.
+        if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
+          throw new Error(`element ${ref} is not a file input; pass the ref snapshot lists as input[file]`);
+        }
+        if (el.disabled) throw new Error(`element ${ref} is disabled`);
+        if (files.length > 1 && !el.multiple) throw new Error(`element ${ref} takes one file; upload them one at a time`);
+        const list = new DataTransfer();
+        for (const f of files) {
+          const raw = atob(f.data);
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+          list.items.add(new File([bytes], f.name, { type: f.type }));
+        }
+        el.files = list.files;
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return `attached ${files.length} file${files.length === 1 ? '' : 's'}: ${files.map((f) => f.name).join(', ')}`;
       }
       case 'select': {
         const opt = [...el.options].find((o) => o.label.trim() === option || o.value === option)

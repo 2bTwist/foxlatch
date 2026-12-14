@@ -181,3 +181,11 @@ def live_hosts(run_dir: Path, protocol: int) -> list[dict]:
             info["key"] = f.stem
             found.append(info)
     return found
+
+
+def uploads_dir(home: Path | None = None) -> Path:
+    """The one folder the upload tool sends files from (Edmond, 2026-12-14:
+    a fixed folder, no question per upload). Whatever is put there, any
+    session may attach to a page it drives. No setting moves it: a wider
+    folder would be a wider grant."""
+    return (home or Path.home()) / "Downloads" / "foxlatch-uploads"

@@ -16,14 +16,17 @@ the add-on refuses them.
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import hashlib
 import json
 import math
+import mimetypes
 import os
 import secrets
 import signal
 import socket
+import stat
 import sys
 import threading
 import time
@@ -284,6 +287,84 @@ class Connection:
             self.sock.close()
         except OSError:
             pass
+
+
+# ---------- upload ----------
+
+# What one upload may send (the add-on holds the same caps on what it
+# gathers). Parts stay well under the host's MAX_TO_FIREFOX_BYTES (900 kB).
+UPLOAD_MAX_FILES = 10
+UPLOAD_MAX_FILE_BYTES = 20 * 1024 * 1024
+UPLOAD_MAX_TOTAL_BYTES = 40 * 1024 * 1024
+UPLOAD_PART_CHARS = 600_000
+
+
+class UploadError(Exception):
+    """A file the upload tool will not send, and why."""
+
+
+def read_uploads(names: list, root: Path) -> list[dict]:
+    """The named files, read from root alone: each a plain name of a regular
+    file directly in it (no path, no dotfile, no symlink, no FIFO), within
+    the caps. root (which may itself be a symlink) is opened once, must be
+    the user's and writable by no one else, and each file is opened relative
+    to that open folder with O_NOFOLLOW, so a path swapped meanwhile, or a
+    link inside it, reaches nothing outside."""
+    if not names:
+        raise UploadError(f"pass files: one or more file names in {root}")
+    if len(names) > UPLOAD_MAX_FILES:
+        raise UploadError(f"at most {UPLOAD_MAX_FILES} files per upload")
+    for name in names:
+        if not isinstance(name, str) or not name or "/" in name or "\0" in name or name.startswith("."):
+            raise UploadError(f"{json.dumps(name)[:80]}: pass the name of a file in {root}, not a path or a dotfile")
+    if len(set(names)) != len(names):
+        raise UploadError("a file is named twice")
+    try:
+        folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        raise UploadError(f"the upload folder {root} does not exist; ask the user to create it and put the files there") from None
+    except OSError as e:
+        raise UploadError(f"the upload folder {root} cannot be opened: {e.strerror}") from None
+    try:
+        info = os.fstat(folder)
+        if info.st_uid != os.getuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise UploadError(f"the upload folder {root} must be yours and writable by no one else")
+        return _read_in(folder, names, root)
+    finally:
+        os.close(folder)
+
+
+def _read_in(folder: int, names: list, root: Path) -> list[dict]:
+    out, total = [], 0
+    for name in names:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except FileNotFoundError:
+            raise UploadError(f"no file {name} in {root}") from None
+        except OSError as e:
+            raise UploadError(f"{name} in {root} cannot be read (a symlink is refused): {e.strerror}") from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise UploadError(f"{name} in {root} is not a regular file")
+            if info.st_size > UPLOAD_MAX_FILE_BYTES:
+                raise UploadError(f"{name} is over {UPLOAD_MAX_FILE_BYTES // (1024 * 1024)} MB")
+            chunks, size = [], 0
+            while size <= UPLOAD_MAX_FILE_BYTES:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+        finally:
+            os.close(fd)
+        if size > UPLOAD_MAX_FILE_BYTES:
+            raise UploadError(f"{name} is over {UPLOAD_MAX_FILE_BYTES // (1024 * 1024)} MB")
+        total += size
+        if total > UPLOAD_MAX_TOTAL_BYTES:
+            raise UploadError(f"the files are over {UPLOAD_MAX_TOTAL_BYTES // (1024 * 1024)} MB together")
+        out.append({"name": name, "type": mimetypes.guess_type(name)[0] or "application/octet-stream", "data": b"".join(chunks)})
+    return out
 
 
 class Session:
@@ -559,6 +640,22 @@ class Session:
     def tool(self, method: str, args: dict, timeout_s: float = 60) -> object:
         return self._call(method, args, timeout_s)["result"]
 
+    def upload(self, args: dict, timeout_s: float) -> object:
+        """Send the files in parts the add-on gathers under one id, then ask
+        it to attach them to the file input at ref."""
+        files = read_uploads(args["files"], paths.uploads_dir())
+        upload, meta, sent = secrets.token_hex(8), [], 0
+        for f in files:
+            data = base64.b64encode(f["data"]).decode("ascii")
+            meta.append({"name": f["name"], "type": f["type"], "size": len(f["data"]), "chars": len(data)})
+            for i in range(0, len(data), UPLOAD_PART_CHARS):
+                self.tool("upload_part", {"upload": upload, "data": data[i:i + UPLOAD_PART_CHARS]}, 30)
+                sent += 1
+        if not sent:  # only empty files: one empty part, so the add-on knows this upload
+            self.tool("upload_part", {"upload": upload, "data": ""}, 30)
+        rest = {k: v for k, v in args.items() if k != "files"}
+        return self.tool("upload", {**rest, "upload": upload, "files": meta}, timeout_s)
+
 
 # ---------- MCP surface ----------
 
@@ -657,6 +754,13 @@ TOOLS = [
     tool("select", "Choose an option in a <select> by its label or value, even one a custom dropdown hides (snapshot marks "
                    "it hidden). Accepts waitFor, like click.",
          {**TAB, **REF, "option": {"type": "string"}, **WAIT}, ["tabId", "ref", "option"]),
+    tool("upload", "Attach files to a file input (snapshot lists it as input[file], often hidden behind an Add photos "
+                   "button: pass the input's ref, not the button's). files are names of files in the user's upload folder, "
+                   f"{paths.uploads_dir()}; nothing outside it can be sent, so copy files there first. At most "
+                   f"{UPLOAD_MAX_FILES} files, {UPLOAD_MAX_FILE_BYTES // (1024 * 1024)} MB each, "
+                   f"{UPLOAD_MAX_TOTAL_BYTES // (1024 * 1024)} MB together. Replaces what the input held. Accepts waitFor, like click.",
+         {**TAB, **REF, "files": {"type": "array", "description": "File names in the upload folder, e.g. [\"sofa-1.jpg\"]"}, **WAIT},
+         ["tabId", "ref", "files"]),
     tool("key", "Press a key or chord (Enter, Escape, Tab, ArrowDown, Control+a) on the focused element or a ref. "
                 "Enter in a form input submits the form. Accepts waitFor, like click.",
          {**TAB, **REF, "key": {"type": "string"}, **WAIT}, ["tabId", "key"]),
@@ -700,7 +804,7 @@ SCHEMAS_WITHOUT_SCRIPTS = {t["name"]: t["inputSchema"] for t in TOOLS_WITHOUT_SC
 # and define return before they answer, and await_approval adds eval's time to
 # its wait. wait_for and sleep stop themselves (60 s, 30 s); these leave room
 # for them to say so.
-TIMEOUTS = {"open": 140, "navigate": 140, "wait_for": 75, "sleep": 40, "click": 30, "key": 30, "eval": 40, "define": 30, "call": 70}
+TIMEOUTS = {"upload": 60, "open": 140, "navigate": 140, "wait_for": 75, "sleep": 40, "click": 30, "key": 30, "eval": 40, "define": 30, "call": 70}
 
 # The JSON Schema keywords validate() checks. A schema using any other one
 # fails at import, so no advertised constraint goes unchecked.
@@ -841,10 +945,12 @@ def _run_tool(session: Session, name: str, args: dict) -> dict:
             return text_content(session.await_approval(args.get("timeout_seconds", 90)))
         if name == "release":
             return text_content(session.release(args.get("keepTabs") is True))
+        if name == "upload":
+            return render(name, session.upload(args, timeout_for(name, args)))
         if name in ("eval", "define"):
             return render_question(name, session.tool(name, args, timeout_for(name, args)))
         return render(name, session.tool(name, args, timeout_for(name, args)))
-    except HostError as e:
+    except (HostError, UploadError) as e:
         return text_content(str(e), True)
 
 
